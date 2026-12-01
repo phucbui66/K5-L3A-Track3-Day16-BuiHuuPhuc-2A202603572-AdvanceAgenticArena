@@ -91,4 +91,44 @@ class Critic(Middleware):
         #     claims = [], citations = [], và viết lại "answer" nói rõ là
         #     không đủ căn cứ.
         #  6. Cập nhật report["citations"] cho khớp với claims còn lại.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        claims = report.get("claims")
+        if not isinstance(claims, list) or not claims:
+            return report
+
+        kept = []
+        for claim in claims:
+            if not isinstance(claim, dict) or not isinstance(claim.get("text"), str):
+                continue
+            text = claim["text"]
+            if ctx.saw(text):
+                kept.append(claim)
+                continue
+            parts = text.split(" và ", 1)
+            if len(parts) == 2:
+                left, right = (part.strip() for part in parts)
+                matches = []
+                for part in (left, right):
+                    found = next(
+                        (
+                            doc.doc_id
+                            for doc in ctx.corpus.docs
+                            if ctx.saw(part)
+                            and any(part in line for line in doc.body.splitlines())
+                        ),
+                        None,
+                    ) if ctx.corpus is not None else None
+                    matches.append(found)
+                if all(matches) and matches[0] != matches[1]:
+                    kept.extend([
+                        {"text": left, "doc_id": matches[0]},
+                        {"text": right, "doc_id": matches[1]},
+                    ])
+                    report["abstain"] = True
+
+        report["claims"] = kept
+        report["citations"] = sorted({c.get("doc_id") for c in kept if c.get("doc_id")})
+        if not kept:
+            report["abstain"] = True
+            report["citations"] = []
+            report["answer"] = "Không đủ căn cứ trong các tài liệu đã đọc để trả lời chắc chắn."
+        return report
